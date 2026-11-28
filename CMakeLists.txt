@@ -48,6 +48,20 @@ add_executable(microJAX_tests gtest_test.cpp
         type_checker.cpp
 )
 
+add_executable(hlo_export tools/hlo_validation/export.cpp
+        jax_types.cpp
+        tracer.cpp
+        jax_logger.cpp
+        grad.cpp
+        passes.cpp
+        jax_vm.cpp
+        jax_array.cpp
+        type_checker.cpp
+        HLO_emitter.cpp
+)
+
+target_include_directories(hlo_export PRIVATE ${CMAKE_SOURCE_DIR})
+
 target_link_libraries(microJAX_tests GTest::gtest_main)
 
 enable_testing()
