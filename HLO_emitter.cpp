@@ -1,5 +1,8 @@
 #include "HLO_emitter.h"
 
+#include <bit>
+#include <cmath>
+#include <cstdint>
 #include <sstream>
 #include <format>
 #include <limits>
@@ -230,8 +233,16 @@ namespace {
                 stream << (value != 0 ? "true" : "false");
             } else if (is_integral(dtype)) {
                 stream << static_cast<int64_t>(value);
+            } else if (!std::isfinite(value)) {
+                if (dtype == dtype_t::F32) {
+                    stream << std::format("0x{:08X}", std::bit_cast<uint32_t>(static_cast<float>(value)));
+                } else {
+                    stream << std::format("0x{:016X}", std::bit_cast<uint64_t>(value));
+                }
+            } else if (dtype == dtype_t::F32) {
+                stream << std::format("{:.8e}", value);
             } else {
-                stream << std::format("{:e}", value);
+                stream << std::format("{:.16e}", value);
             }
         }
 
@@ -402,11 +413,13 @@ namespace {
 
                 case DOT_GENERAL: {
                     const auto& params = std::get<dot_general_params>(eq.get_params());
-                    stream << indent << out << " = stablehlo.dot_general " << operands[0] << ", " << operands[1]
-                        << ", contracting_dims = " << int_list(params.left_contract)
+                    stream << indent << out << " = stablehlo.dot_general " << operands[0] << ", " << operands[1];
+                    if (!params.left_batch.empty()) {
+                        stream << ", batching_dims = " << int_list(params.left_batch)
+                            << " x " << int_list(params.right_batch);
+                    }
+                    stream << ", contracting_dims = " << int_list(params.left_contract)
                         << " x " << int_list(params.right_contract)
-                        << ", batching_dims = " << int_list(params.left_batch)
-                        << " x " << int_list(params.right_batch)
                         << " : (" << in_type(0) << ", " << in_type(1) << ") -> " << out_type_string << '\n';
                     break;
                 }
@@ -427,18 +440,7 @@ namespace {
                     break;
                 }
 
-                case SELECT: {
-                    // microJAX select is n-way: output[i] = case_{pred[i]}[i]. Only the 2-way
-                    // (boolean) form maps onto stablehlo.select, with reversed cases:
-                    // pred == 0 -> input(1), pred == 1 -> input(2).
-                    if (eq.get_input().size() != 3) {
-                        throw std::logic_error("Error: HLO emission only supports 2-way select");
-                    }
-                    stream << indent << out << " = stablehlo.select " << operands[0]
-                        << ", " << operands[2] << ", " << operands[1]
-                        << " : " << in_type(0) << ", " << out_type_string << '\n';
-                    break;
-                }
+                case SELECT: emit_select(eq, operands, out, out_type_string, indent); break;
 
                 case INTEGER_POW: {
                     size_t y = std::get<integer_pow_params>(eq.get_params()).y;
@@ -473,6 +475,40 @@ namespace {
             }
         }
 
+        void emit_select(const equation& eq, const std::vector<std::string>& operands,
+            const std::string& out, const std::string& out_type_string, const std::string& indent) {
+
+            const type_t& pred_type = eq.get_input(0).get_type();
+            const size_t num_cases = operands.size() - 1;
+            const std::string pred_type_string = type_string(pred_type);
+            const std::string mask_type_string = type_string(type_t{dtype_t::BOOL, pred_type.get_shape()});
+
+            if (num_cases == 1) {
+                stream << indent << out << " = stablehlo.reshape " << operands[1]
+                    << " : (" << out_type_string << ") -> " << out_type_string << '\n';
+                return;
+            }
+
+            if (pred_type.get_dtype() == dtype_t::BOOL && num_cases == 2) {
+                stream << indent << out << " = stablehlo.select " << operands[0]
+                    << ", " << operands[2] << ", " << operands[1]
+                    << " : " << pred_type_string << ", " << out_type_string << '\n';
+                return;
+            }
+
+            std::string acc = operands[num_cases];
+            for (size_t k = num_cases - 1; k-- > 0;) {
+                std::string index = splat_constant(pred_type, static_cast<double>(k), indent);
+                std::string mask = fresh();
+                stream << indent << mask << " = stablehlo.compare EQ, " << operands[0] << ", " << index
+                    << " : (" << pred_type_string << ", " << pred_type_string << ") -> " << mask_type_string << '\n';
+                std::string next = (k == 0) ? out : fresh();
+                stream << indent << next << " = stablehlo.select " << mask << ", " << operands[1 + k] << ", " << acc
+                    << " : " << mask_type_string << ", " << out_type_string << '\n';
+                acc = next;
+            }
+        }
+
         // gather: operand x [n, m...], indices [l...] into axis 0, result [l..., m...].
         void emit_gather(const equation& eq, const std::vector<std::string>& operands,
             const std::string& out, const std::string& out_type_string, const std::string& indent) {
@@ -488,12 +524,12 @@ namespace {
             std::vector<size_t> slice_sizes{1};
             for (size_t d = 1; d < operand_rank; d++) slice_sizes.push_back(operand_type.get_shape()[d]);
 
-            stream << indent << out << " = \"stablehlo.gather\"(" << operands[0] << ", " << operands[1] << ") {\n";
+            stream << indent << out << " = \"stablehlo.gather\"(" << operands[0] << ", " << operands[1] << ") <{\n";
             stream << indent << "  dimension_numbers = #stablehlo.gather<offset_dims = " << int_list(offset_dims)
                 << ", collapsed_slice_dims = [0], start_index_map = [0], index_vector_dim = " << indices_rank << ">,\n";
             stream << indent << "  indices_are_sorted = false,\n";
             stream << indent << "  slice_sizes = " << int_array(slice_sizes) << "\n";
-            stream << indent << "} : (" << type_string(operand_type) << ", " << type_string(indices_type)
+            stream << indent << "}> : (" << type_string(operand_type) << ", " << type_string(indices_type)
                 << ") -> " << out_type_string << '\n';
         }
 

@@ -1983,8 +1983,9 @@ expression grad_class::find_grad() {
     // perform a backward pass:
 
     for (size_t i = output_expr.equations.size(); i--> 0;) {
-        auto& eq = output_expr.equations[i];
+        equation eq = std::move(output_expr.equations[i]);
         propagate_adjoints(eq);
+        output_expr.equations[i] = std::move(eq);
     }
 
     // Populate outputs:
@@ -2042,8 +2043,9 @@ expression grad_class::find_grad_general() {
     // perform a backward pass:
 
     for (size_t i = output_expr.equations.size(); i--> 0;) {
-        auto& eq = output_expr.equations[i];
+        equation eq = std::move(output_expr.equations[i]);
         propagate_adjoints(eq);
+        output_expr.equations[i] = std::move(eq);
     }
 
     // Populate outputs:

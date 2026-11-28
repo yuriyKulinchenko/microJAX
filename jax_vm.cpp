@@ -403,7 +403,7 @@ std::vector<array_t> jax_vm::run(const std::vector<array_t>& input) {
                 const size_t num_xs = input_count - params.num_consts - params.num_carry;
                 const size_t num_ys = output_count - params.num_carry;
 
-                check_fixed_arity(eq, input_count, params.num_carry + num_xs);
+                check_fixed_arity(eq, input_count, params.jaxpr.outvals.size());
 
                 // Make sure 'f' accepts the right input types:
 

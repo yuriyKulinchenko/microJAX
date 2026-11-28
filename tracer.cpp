@@ -346,6 +346,10 @@ jaxpr_tracer jaxpr_tracer::broadcast_in_dim(std::vector<size_t> shape,
 
     if (broadcast_dimensions.size() != 0) {
         size_t max = broadcast_dimensions[0];
+        if (broadcast_dimensions[0] >= shape.size() ||
+            !(old_shape[0] == shape[broadcast_dimensions[0]] || old_shape[0] == 1)) {
+            throw std::logic_error("Error: axes are incompatible in broadcast_dim");
+        }
         for (size_t i = 1; i < broadcast_dimensions.size(); i++) {
 
             if (broadcast_dimensions[i] <= max) {
